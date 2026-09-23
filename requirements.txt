@@ -1,0 +1,13 @@
+fastapi
+uvicorn
+pydantic
+pandas
+numpy
+scikit-learn
+xgboost
+shap
+joblib
+matplotlib
+seaborn
+ucimlrepo
+sqlalchemy

@@ -1,0 +1,10 @@
+node_modules/
+__pycache__/
+*.pyc
+.env
+data/raw/
+data/dataset/
+models/*.joblib
+models/*.pt
+backend/ckd.db
+.pytest_cache/
