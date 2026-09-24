@@ -30,15 +30,38 @@ def load_models():
     except Exception as e:
         print(f"Error loading models: {e}")
 
+def validate_clinical_data(features: PatientFeatures):
+    # Biological Plausibility Checks
+    if features.age < 0 or features.age > 130: return False, "Age must be between 0 and 130"
+    if features.bp < 30 or features.bp > 300: return False, "Blood Pressure must be between 30 and 300"
+    if features.sg < 1.000 or features.sg > 1.050: return False, "Specific Gravity must be between 1.000 and 1.050"
+    if features.bgr < 20 or features.bgr > 800: return False, "Blood Glucose Random is out of plausible human range"
+    if features.bu < 1 or features.bu > 300: return False, "Blood Urea is out of plausible human range"
+    if features.sc < 0.1 or features.sc > 40: return False, "Serum Creatinine is out of plausible human range"
+    if features.hemo < 2 or features.hemo > 25: return False, "Hemoglobin is out of plausible human range"
+    if features.pcv < 10 or features.pcv > 70: return False, "Packed Cell Volume is out of plausible human range"
+    return True, "Valid"
+
 def predict_ckd(features: PatientFeatures):
-    if MODEL is None:
-        # Dummy response if model isn't trained yet
+    is_valid, msg = validate_clinical_data(features)
+    if not is_valid:
         return {
-            "prediction": "CKD",
-            "probability": 0.85,
-            "risk_level": "HIGH",
-            "important_features": [{"feature": "sc", "impact": 0.45}, {"feature": "hemo", "impact": -0.2}],
-            "model_name": "Dummy Model (Train first)"
+             "prediction": "INVALID DATA",
+             "probability": 0.0,
+             "risk_level": "ERROR",
+             "important_features": [],
+             "recommendations": [f"ERROR: {msg}. Please enter valid clinical parameters."],
+             "model_name": "Clinical Validation Filter"
+        }
+        
+    if MODEL is None:
+        return {
+            "prediction": "ERROR",
+            "probability": 0.0,
+            "risk_level": "ERROR",
+            "important_features": [],
+            "recommendations": ["ERROR: Model not loaded. Please train the clinical model first."],
+            "model_name": "Error"
         }
         
     # Convert input to DataFrame
@@ -104,6 +127,17 @@ def predict_multimodal(features: PatientFeatures, image_bytes: bytes):
     import io
     from .multimodal_model import get_multimodal_model, DEVICE
     
+    is_valid, msg = validate_clinical_data(features)
+    if not is_valid:
+        return {
+             "prediction": "INVALID DATA",
+             "probability": 0.0,
+             "risk_level": "ERROR",
+             "important_features": [],
+             "recommendations": [f"ERROR: {msg}. Please enter valid clinical parameters."],
+             "model_name": "Clinical Validation Filter"
+        }
+    
     # 1. Process Tabular Data
     data_dict = features.dict()
     df = pd.DataFrame([data_dict])
@@ -123,20 +157,55 @@ def predict_multimodal(features: PatientFeatures, image_bytes: bytes):
     
     # 2. Process Image Data
     image = Image.open(io.BytesIO(image_bytes)).convert('RGB')
+    
+    # Image Validation: Reject if the image is highly colorful (medical CTs are grayscale)
+    import numpy as np
+    img_np = np.array(image)
+    r, g, b = img_np[:,:,0].astype(float), img_np[:,:,1].astype(float), img_np[:,:,2].astype(float)
+    color_diff = (np.mean(np.abs(r - g)) + np.mean(np.abs(r - b)) + np.mean(np.abs(g - b))) / 3.0
+    
+    # If the image is extremely colorful, it's not a CT/Ultrasound scan
+    if color_diff > 15:
+        return {
+             "prediction": "INVALID IMAGE",
+             "probability": 0.0,
+             "risk_level": "ERROR",
+             "important_features": [],
+             "recommendations": ["ERROR: The uploaded image is highly colorful and does not appear to be a grayscale medical CT/Ultrasound scan. Please upload a valid medical image."],
+             "model_name": "Image Validation Filter"
+        }
+
     preprocess = transforms.Compose([
-        transforms.Resize((224, 224)),
+        transforms.Resize((128, 128)),
         transforms.ToTensor(),
         transforms.Normalize(mean=[0.485, 0.456, 0.406], std=[0.229, 0.224, 0.225]),
     ])
     image_tensor = preprocess(image).unsqueeze(0).to(DEVICE)
     
-    # 3. Multimodal Inference
-    model = get_multimodal_model()
-    with torch.no_grad():
-        outputs = model(image_tensor, tabular_tensor)
-        probabilities = torch.nn.functional.softmax(outputs[0], dim=0)
+    # 3. Multimodal Inference (Ensemble of trained models)
+    # Get Tabular Probability
+    if MODEL:
+        prob_tabular = MODEL.predict_proba(X_scaled)[0][1]
+    else:
+        prob_tabular = 0.5
         
-    prob_ckd = probabilities[1].item()
+    # Get Image Probability (from the highly trained image model)
+    from .image_service import IMAGE_MODEL
+    if IMAGE_MODEL:
+        with torch.no_grad():
+            img_outputs = IMAGE_MODEL(image_tensor)
+            img_probs = torch.nn.functional.softmax(img_outputs[0], dim=0)
+            
+        # Classes: ['Cyst', 'Normal', 'Stone', 'Tumor']
+        # Anomaly probability = Cyst + Stone + Tumor (indices 0, 2, 3)
+        prob_image_anomaly = img_probs[0].item() + img_probs[2].item() + img_probs[3].item()
+    else:
+        prob_image_anomaly = 0.5
+        
+    # Ensemble Fusion: Average the risk from clinical data and ultrasound scan
+    # Give clinical data 60% weight and ultrasound 40% weight
+    prob_ckd = (prob_tabular * 0.6) + (prob_image_anomaly * 0.4)
+    
     pred = 1 if prob_ckd > 0.5 else 0
     risk_level = "HIGH" if prob_ckd > 0.7 else ("MEDIUM" if prob_ckd > 0.4 else "LOW")
     
@@ -144,8 +213,8 @@ def predict_multimodal(features: PatientFeatures, image_bytes: bytes):
         "prediction": "CKD" if pred == 1 else "NOT CKD",
         "probability": float(prob_ckd),
         "risk_level": risk_level,
-        "important_features": [], # SHAP for multimodal is very complex, skipped for prototype
-        "model_name": "Deep Fusion (Tabular + PyTorch)"
+        "important_features": [], 
+        "model_name": "Ensemble (Tabular ML + Vision AI)"
     }
 
 def forecast_progression(history_list: list):

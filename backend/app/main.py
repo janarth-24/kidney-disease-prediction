@@ -107,16 +107,45 @@ def get_prediction(id: int, db: Session = Depends(get_db)):
 
 from pydantic import BaseModel
 
+from fastapi.security import OAuth2PasswordBearer
+from .auth import verify_password, get_password_hash, create_access_token, decode_token
+
+oauth2_scheme = OAuth2PasswordBearer(tokenUrl="api/login")
+
 class LoginRequest(BaseModel):
     username: str
     password: str
 
+@app.post("/api/register")
+def register(req: LoginRequest, db: Session = Depends(get_db)):
+    db_user = db.query(database.User).filter(database.User.username == req.username).first()
+    if db_user:
+        raise HTTPException(status_code=400, detail="Username already registered")
+    
+    hashed_pw = get_password_hash(req.password)
+    new_user = database.User(username=req.username, hashed_password=hashed_pw)
+    db.add(new_user)
+    db.commit()
+    db.refresh(new_user)
+    return {"message": "User registered successfully"}
+
 @app.post("/api/login")
-def login(req: LoginRequest):
-    # Hardcoded credentials for the prototype
-    if req.username == "doctor" and req.password == "ckd2026":
-        return {"token": "secure-doctor-token", "name": "Dr. Smith"}
-    raise HTTPException(status_code=401, detail="Invalid credentials")
+def login(req: LoginRequest, db: Session = Depends(get_db)):
+    db_user = db.query(database.User).filter(database.User.username == req.username).first()
+    if not db_user or not verify_password(req.password, db_user.hashed_password):
+        raise HTTPException(status_code=401, detail="Invalid username or password")
+    
+    token = create_access_token({"sub": db_user.username, "id": db_user.id})
+    return {"token": token, "username": db_user.username, "role": db_user.role}
+
+def get_current_user(token: str = Depends(oauth2_scheme), db: Session = Depends(get_db)):
+    payload = decode_token(token)
+    if not payload:
+        raise HTTPException(status_code=401, detail="Invalid or expired token")
+    user = db.query(database.User).filter(database.User.username == payload.get("sub")).first()
+    if not user:
+        raise HTTPException(status_code=404, detail="User not found")
+    return user
 
 from fastapi import File, UploadFile
 
@@ -129,3 +158,22 @@ async def predict_image(file: UploadFile = File(...)):
         return result
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
+
+@app.post("/api/scan-report")
+async def scan_report(file: UploadFile = File(...)):
+    try:
+        contents = await file.read()
+        from . import ocr_service
+        result = ocr_service.parse_lab_report(contents)
+        return result
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+class ChatQuery(BaseModel):
+    query: str
+
+@app.post("/api/chat")
+def chat(req: ChatQuery):
+    from . import rag_service
+    response = rag_service.get_chatbot_response(req.query)
+    return {"response": response}

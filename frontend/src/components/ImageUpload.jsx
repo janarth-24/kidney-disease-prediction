@@ -33,9 +33,7 @@ export default function ImageUpload() {
     formData.append('file', file)
 
     try {
-      const res = await axios.post('http://localhost:8000/api/predict-image', formData, {
-        headers: { 'Content-Type': 'multipart/form-data' }
-      })
+      const res = await axios.post('http://localhost:8000/api/predict-image', formData)
       setResult(res.data)
     } catch (err) {
       alert("Error analyzing image. Ensure backend has PyTorch configured.")

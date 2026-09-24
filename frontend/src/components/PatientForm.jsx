@@ -1,6 +1,6 @@
 import React, { useState } from 'react'
 import axios from 'axios'
-import { AlertTriangle, Info, CheckCircle, Activity, Printer, UploadCloud } from 'lucide-react'
+import { AlertTriangle, Info, CheckCircle, Activity, Printer, Mic, Camera } from 'lucide-react'
 import { BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer } from 'recharts'
 import Chatbot from './Chatbot'
 
@@ -12,10 +12,53 @@ export default function PatientForm() {
     htn: 'no', dm: 'no', cad: 'no', appet: 'good', pe: 'no', ane: 'no'
   })
 
-  const [imageFile, setImageFile] = useState(null)
-  const [imagePreview, setImagePreview] = useState(null)
   const [result, setResult] = useState(null)
   const [loading, setLoading] = useState(false)
+  const [isListening, setIsListening] = useState(false)
+
+  const startVoiceInput = () => {
+    if (!('webkitSpeechRecognition' in window)) {
+      alert("Your browser does not support Voice Input. Try Chrome.")
+      return
+    }
+    
+    const recognition = new window.webkitSpeechRecognition()
+    recognition.continuous = false
+    recognition.interimResults = false
+    recognition.lang = 'en-US'
+    
+    recognition.onstart = () => setIsListening(true)
+    recognition.onend = () => setIsListening(false)
+    recognition.onerror = () => setIsListening(false)
+    
+    recognition.onresult = (event) => {
+      const text = event.results[0][0].transcript.toLowerCase()
+      console.log("Heard:", text)
+      
+      const newFormData = { ...formData }
+      
+      // Simple Regex parsing for clinical parameters
+      const ageMatch = text.match(/age (?:is )?(\d+)/)
+      if (ageMatch) newFormData.age = parseFloat(ageMatch[1])
+        
+      const bpMatch = text.match(/blood pressure (?:is )?(\d+)/)
+      if (bpMatch) newFormData.bp = parseFloat(bpMatch[1])
+        
+      const hemoMatch = text.match(/hemoglobin (?:is )?([\d.]+)/)
+      if (hemoMatch) newFormData.hemo = parseFloat(hemoMatch[1])
+        
+      const scMatch = text.match(/creatinine (?:is )?([\d.]+)/)
+      if (scMatch) newFormData.sc = parseFloat(scMatch[1])
+        
+      if (text.includes("hypertension") && text.includes("yes")) newFormData.htn = 'yes'
+      if (text.includes("hypertension") && text.includes("no")) newFormData.htn = 'no'
+      
+      setFormData(newFormData)
+      alert("Voice parsed successfully! Check the updated fields.")
+    }
+    
+    recognition.start()
+  }
 
   const handlePrint = () => {
     const element = document.getElementById('pdf-content')
@@ -32,6 +75,31 @@ export default function PatientForm() {
     })
   }
 
+  const handleScanReport = async (e) => {
+    const file = e.target.files[0]
+    if (!file) return
+    
+    setLoading(true)
+    const formDataPayload = new FormData()
+    formDataPayload.append('file', file)
+    
+    try {
+      const res = await axios.post('http://localhost:8000/api/scan-report', formDataPayload)
+      if (res.data.success) {
+        setFormData(prev => ({
+          ...prev,
+          ...res.data.extracted_data
+        }))
+        alert("Report scanned successfully! Form has been auto-filled.")
+      }
+    } catch (err) {
+      alert("Failed to scan lab report.")
+    } finally {
+      setLoading(false)
+      e.target.value = null // reset input
+    }
+  }
+
   const handleChange = (e) => {
     const { name, value, type } = e.target
     setFormData(prev => ({
@@ -40,34 +108,14 @@ export default function PatientForm() {
     }))
   }
 
-  const handleImageChange = (e) => {
-    if (e.target.files && e.target.files[0]) {
-      const file = e.target.files[0]
-      setImageFile(file)
-      setImagePreview(URL.createObjectURL(file))
-    }
-  }
-
   const handleSubmit = async (e) => {
     e.preventDefault()
     setLoading(true)
     setResult(null)
-    setImageResult(null)
     
     try {
-      if (imageFile) {
-        const formDataPayload = new FormData()
-        formDataPayload.append('file', imageFile)
-        formDataPayload.append('patient_data', JSON.stringify(formData))
-        
-        const res = await axios.post('http://localhost:8000/api/predict-multimodal', formDataPayload, {
-          headers: { 'Content-Type': 'multipart/form-data' }
-        })
-        setResult(res.data)
-      } else {
-        const res = await axios.post('http://localhost:8000/api/predict', formData)
-        setResult(res.data)
-      }
+      const res = await axios.post('http://localhost:8000/api/predict', formData)
+      setResult(res.data)
     } catch (err) {
       alert("Error connecting to backend API. Please make sure the FastAPI server is running.")
     } finally {
@@ -78,7 +126,24 @@ export default function PatientForm() {
   return (
     <div className="max-w-6xl mx-auto grid grid-cols-1 lg:grid-cols-2 gap-8 print:block print:max-w-full relative">
       <div className="bg-white p-6 rounded-lg shadow-md border border-slate-200 print:hidden">
-        <h2 className="text-2xl font-bold mb-4 text-blue-900 border-b pb-2">Multimodal Diagnostic Input</h2>
+        <div className="flex justify-between items-center mb-4 border-b pb-2">
+          <h2 className="text-2xl font-bold text-blue-900">Clinical Risk Assessment Input</h2>
+          <div className="flex gap-2">
+            <label className="flex items-center gap-2 bg-emerald-100 text-emerald-700 hover:bg-emerald-200 px-3 py-1.5 rounded-full text-sm font-semibold transition cursor-pointer">
+              <Camera size={16} />
+              Scan Report
+              <input type="file" accept="image/*" onChange={handleScanReport} className="hidden" />
+            </label>
+            <button 
+              type="button" 
+              onClick={startVoiceInput}
+              className={`flex items-center gap-2 px-3 py-1.5 rounded-full text-sm font-semibold transition ${isListening ? 'bg-red-500 text-white animate-pulse' : 'bg-blue-100 text-blue-700 hover:bg-blue-200'}`}
+            >
+              <Mic size={16} />
+              {isListening ? "Listening..." : "Voice Auto-Fill"}
+            </button>
+          </div>
+        </div>
         <form onSubmit={handleSubmit} className="space-y-4">
           
           <div className="grid grid-cols-2 gap-4">
@@ -106,21 +171,8 @@ export default function PatientForm() {
             </div>
           </div>
 
-          <h3 className="font-semibold text-slate-700 pt-4 border-t">Upload Ultrasound / CT Scan (Optional)</h3>
-          <div className="border-2 border-dashed border-slate-300 rounded-lg p-4 flex flex-col items-center justify-center bg-slate-50 relative cursor-pointer hover:bg-slate-100 transition">
-            <input type="file" accept="image/*" onChange={handleImageChange} className="absolute inset-0 w-full h-full opacity-0 cursor-pointer" />
-            {imagePreview ? (
-              <img src={imagePreview} alt="Scan preview" className="h-32 object-contain rounded" />
-            ) : (
-              <div className="text-center text-slate-500 py-4">
-                <UploadCloud size={32} className="mx-auto mb-2 opacity-50" />
-                <p className="text-sm">Click or drag image to upload</p>
-              </div>
-            )}
-          </div>
-
           <button type="submit" disabled={loading} className="w-full bg-blue-600 text-white p-3 rounded-lg font-bold hover:bg-blue-700 transition mt-4">
-            {loading ? "Running Multimodal Analysis..." : "Predict Health Risk"}
+            {loading ? "Analyzing Clinical Data..." : "Predict Health Risk"}
           </button>
         </form>
       </div>

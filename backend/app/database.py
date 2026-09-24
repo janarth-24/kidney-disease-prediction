@@ -11,10 +11,25 @@ SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
 
 Base = declarative_base()
 
+from sqlalchemy import ForeignKey
+from sqlalchemy.orm import relationship
+
+class User(Base):
+    __tablename__ = "users"
+    
+    id = Column(Integer, primary_key=True, index=True)
+    username = Column(String, unique=True, index=True)
+    hashed_password = Column(String)
+    role = Column(String, default="patient")
+    created_at = Column(DateTime, default=datetime.datetime.utcnow)
+    
+    predictions = relationship("PredictionRecord", back_populates="owner")
+
 class PredictionRecord(Base):
     __tablename__ = "predictions"
 
     id = Column(Integer, primary_key=True, index=True)
+    user_id = Column(Integer, ForeignKey("users.id"), nullable=True)
     age = Column(Float)
     bp = Column(Float)
     sg = Column(Float)
@@ -27,6 +42,8 @@ class PredictionRecord(Base):
     probability = Column(Float)
     risk_level = Column(String)
     created_at = Column(DateTime, default=datetime.datetime.utcnow)
+    
+    owner = relationship("User", back_populates="predictions")
 
 Base.metadata.create_all(bind=engine)
 

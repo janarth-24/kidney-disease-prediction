@@ -11,3 +11,7 @@ matplotlib
 seaborn
 ucimlrepo
 sqlalchemy
+
+pydicom==2.4.4
+pylibjpeg==1.4.0
+pylibjpeg-libjpeg==1.3.4

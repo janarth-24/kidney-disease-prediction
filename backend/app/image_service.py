@@ -89,10 +89,43 @@ def predict_ultrasound(image_bytes: bytes):
     try:
         import cv2
         import numpy as np
-        import base64
-        
         # Preprocess image
-        original_image = Image.open(io.BytesIO(image_bytes)).convert('RGB')
+        # Check if it's a DICOM file by checking magic bytes 'DICM' at offset 128
+        is_dicom = len(image_bytes) > 132 and image_bytes[128:132] == b'DICM'
+        
+        if is_dicom:
+            import pydicom
+            from pydicom.filebase import DicomBytesIO
+            dicom_file = pydicom.dcmread(DicomBytesIO(image_bytes))
+            pixel_array = dicom_file.pixel_array
+            
+            # Normalize pixel array to 0-255 uint8
+            if pixel_array.max() > 0:
+                pixel_array = pixel_array - np.min(pixel_array)
+                pixel_array = pixel_array / np.max(pixel_array)
+                pixel_array = (pixel_array * 255).astype(np.uint8)
+                
+            # Convert to PIL Image (RGB)
+            if len(pixel_array.shape) == 2:
+                # Grayscale to RGB
+                original_image = Image.fromarray(pixel_array).convert('RGB')
+            else:
+                original_image = Image.fromarray(pixel_array, 'RGB')
+        else:
+            original_image = Image.open(io.BytesIO(image_bytes)).convert('RGB')
+            
+            # Image Validation (Only for standard non-DICOM uploads to catch random photos)
+            img_np = np.array(original_image)
+            r, g, b = img_np[:,:,0].astype(float), img_np[:,:,1].astype(float), img_np[:,:,2].astype(float)
+            color_diff = (np.mean(np.abs(r - g)) + np.mean(np.abs(r - b)) + np.mean(np.abs(g - b))) / 3.0
+            
+            if color_diff > 15:
+                return {
+                    "prediction": "Invalid Image",
+                    "confidence": 0.0,
+                    "model_used": "Validation Filter (Rejected)",
+                    "heatmap_base64": None
+                }
         
         preprocess = transforms.Compose([
             transforms.Resize((128, 128)),
@@ -128,6 +161,7 @@ def predict_ultrasound(image_bytes: bytes):
             # Superimpose
             superimposed = cv2.addWeighted(orig_cv, 0.6, heatmap_color, 0.4, 0)
             
+            import base64
             # Convert to base64
             _, buffer = cv2.imencode('.jpg', superimposed)
             heatmap_b64 = base64.b64encode(buffer).decode('utf-8')

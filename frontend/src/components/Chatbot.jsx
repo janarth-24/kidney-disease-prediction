@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react'
+import axios from 'axios'
 import { MessageSquare, Send, X, Bot, User } from 'lucide-react'
 
 export default function Chatbot({ resultData, patientData }) {
@@ -23,45 +24,23 @@ export default function Chatbot({ resultData, patientData }) {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' })
   }, [messages])
 
-  const generateBotResponse = (userText) => {
-    const text = userText.toLowerCase()
-    
-    // Simulate rule-based context-aware responses
-    if (text.includes('why') || text.includes('reason') || text.includes('explain') || text.includes('factors')) {
-      if (resultData?.important_features?.length > 0) {
-        const topFeatures = resultData.important_features.map(f => f.feature).join(", ")
-        return `The AI identified these top factors influencing the decision: ${topFeatures}. High impact values on these specific clinical metrics strongly swayed the prediction.`
-      }
-      return "I don't have SHAP feature data for this prediction to explain the exact factors."
-    }
-    
-    if (text.includes('diet') || text.includes('food') || text.includes('eat') || text.includes('recommendation') || text.includes('lifestyle')) {
-      if (resultData?.recommendations?.length > 0) {
-        return `Based on the lab results, here are the recommendations:\n- ${resultData.recommendations.join('\n- ')}`
-      }
-      return "Maintain a healthy balanced diet. I don't see any critical out-of-range metrics requiring immediate drastic dietary changes."
-    }
-    
-    if (text.includes('risk') || text.includes('probability')) {
-      return `The predicted risk level is ${resultData?.risk_level} with a probability of ${(resultData?.probability * 100).toFixed(1)}%.`
-    }
-    
-    return "I am a prototype assistant. Try asking me 'Why is the risk high?', 'What should they eat?', or 'What are the top factors?'"
-  }
-
-  const handleSend = (e) => {
+  const handleSend = async (e) => {
     e.preventDefault()
     if (!input.trim()) return
 
-    const newMsgs = [...messages, { id: Date.now(), sender: 'user', text: input }]
+    const userText = input
+    const newMsgs = [...messages, { id: Date.now(), sender: 'user', text: userText }]
     setMessages(newMsgs)
     setInput('')
 
-    // Simulate network delay
-    setTimeout(() => {
-      const reply = generateBotResponse(input)
-      setMessages(prev => [...prev, { id: Date.now(), sender: 'bot', text: reply }])
-    }, 600)
+    try {
+      // Connect to our new RAG backend
+      const res = await axios.post('http://localhost:8000/api/chat', { query: userText })
+      setMessages(prev => [...prev, { id: Date.now(), sender: 'bot', text: res.data.response }])
+    } catch (err) {
+      console.error(err)
+      setMessages(prev => [...prev, { id: Date.now(), sender: 'bot', text: "Error: Could not reach the Chatbot backend." }])
+    }
   }
 
   return (
