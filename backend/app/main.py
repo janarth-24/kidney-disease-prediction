@@ -16,6 +16,19 @@ app.add_middleware(
 
 @app.on_event("startup")
 async def startup_event():
+    from .database import SessionLocal
+    from .auth import get_password_hash
+    db = SessionLocal()
+    try:
+        doctor_user = db.query(database.User).filter(database.User.username == "doctor").first()
+        if not doctor_user:
+            hashed_pw = get_password_hash("ckd2026")
+            new_user = database.User(username="doctor", hashed_password=hashed_pw, role="doctor")
+            db.add(new_user)
+            db.commit()
+    finally:
+        db.close()
+
     ml_service.load_models()
     try:
         from . import image_service
